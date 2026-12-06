@@ -1,7 +1,6 @@
 # AI-Supported Maintenance Request Intake — Working Prototype
 
-Tenants submit requests, the AI proposes a category, urgency, missing info, clarifying questions and a
-draft work order, and **a human approves every outbound action**.
+CEN 4010 Final Project by Yunus Karatas. A prototype that helps small property management firms triage tenant maintenance requests: AI suggests, staff decide. Tenants submit requests, the AI proposes a category, urgency, missing info, clarifying questions and a draft work order, and **a human approves every outbound action**.
 
 ## Running the prototype
 
@@ -15,7 +14,7 @@ Allow about 5 minutes from cloning to a working demo.
 
 ### 1. Set up
 ```bash
-git clone https://github.com/<your-username>/AI-Property-Maintenance.git
+git clone https://github.com/qkloun/AI-Property-Maintenance.git
 cd AI-Property-Maintenance
 python3 -m venv .venv
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
@@ -32,8 +31,9 @@ python3 -m pytest -q                 # expected: 58 passed
 uvicorn app.main:app
 ```
 To use the real model, set the key first (it is never stored in the repo):
+
 ```bash
-read -s ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY     # paste the key, then Enter
+read -s ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY     # paste the key, then Enter. // Windows:  $env:ANTHROPIC_API_KEY = "<your key>" 
 uvicorn app.main:app
 ```
 The header of the staff page shows which model is active (`mock-rules-v1.0` or `claude-haiku-5-5`).
@@ -70,12 +70,19 @@ The header of the staff page shows which model is active (`mock-rules-v1.0` or `
 #### Privacy check
  
 9. Open the **Prompt log** tab. The text sent to the AI contains no tenant names, phone numbers or emails.
+
 ### 5. Evaluate
 ```bash
-python3 -m scripts.run_eval                       # offline stand-in
+python3 -m scripts.run_eval                       # offline stand-in, 40-request synthetic test set
 python3 -m scripts.run_eval --provider claude     # real model (needs the API key)
 ```
-Saved results from the real model are in `docs/eval/`.
+`run_eval` prints category match, emergencies caught (and how many the AI caught **alone** vs. with the
+keyword rule), false escalations, the prompt-privacy check, and every mismatch. It exits non-zero
+("release blocked") if any emergency is missed, category match is below 85%, contact info appears in a prompt,
+or results fall below the saved baseline for that provider (NFR-07).
+
+Saved results from the real model are in `docs/eval/`. After a passing run, `--update-baseline` saves it as the
+new baseline that future runs must match.
 
 ### Troubleshooting
 | Problem | Fix |
@@ -85,21 +92,6 @@ Saved results from the real model are in `docs/eval/`.
 | Model-not-found error | `export MI_CLAUDE_MODEL=claude-sonnet-5-5`, then restart |
 | To start over with an empty database | Stop the app and delete `maintenance.db` |
 
-## Run the tests and the release gate
-
-```bash
-pytest -q                                  # 55 tests, named by FR/NFR ID
-python -m scripts.run_eval                 # 40-request synthetic test set (NFR-08 gate)
-python -m scripts.run_eval --provider claude --update-baseline
-```
-
-`run_eval` prints category match, emergencies caught (and how many the AI caught **alone** vs. with the
-keyword rule), false escalations, prompt-privacy check, and every mismatch. It exits non-zero
-("release blocked") if any emergency is missed, category match < 85 %, contact info appears in a prompt,
-or results fall below the saved baseline for that provider (NFR-07).
-
-> **Important for your report:** the mock's 95 % category score is not meaningful evidence — the same
-> person wrote the mock's rules and the test labels. Run the eval with `--provider claude` for real numbers.
 
 ## Architecture → code map
 
@@ -126,17 +118,14 @@ The report left a few things open; these are the choices made (change them in `a
 * **Estimated cost** is entered by the coordinator when approving (the AI never estimates or approves costs).
 * **Unclassified** cases get the 4-hour (urgent) review deadline. The SLA clock restarts when a tenant answers questions.
 * **"Unsure" (FR-04)** = confidence < 0.6, AI unavailable, or AI and keyword rule disagree → *priority review* flag.
+* **After hours** = before 08:00, after 18:00, or weekends
+* **Prompt v1.1** uses flat work-order fields, because the real model sometimes returned the nested version as broken text.
 * Work orders over 120 words or with an excerpt not found in the message are treated as invalid AI output
   (retry once, then Unclassified), per the Error Handling table.
 
-## Small fixes for the report itself
-
-* Implementation Guidelines lists steps 1–7 twice (8–14 are duplicates).
-* Duplicated text: FR-09 validation question, NFR-07 category name, the Deadline + SLA monitor row, and
-  "Invalid AI response" in the Error Handling table.
-* The diagram notes say "orange boxes" in one place and "coral" in another.
-
 ## Prototype limits
 
-Synthetic data only. Notifications are simulated (the Outbox). Demo login and tenant status lookup
-(request # + unit) are not production-grade security. SQLite single-file database.
+- The prompt was tuned on the same 40 messages it is scored on, so 97.5% is likely optimistic. 
+- The test labels were written by AI, not by a property manager.
+- Login and the tenant status lookup are demo-grade; notifications are simulated.
+- Duplicate or repeated reports of the same issue (e.g., a tenant submitting several times). Each submission becomes a separate case; a coordinator would merge them by hand.
