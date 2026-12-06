@@ -17,25 +17,33 @@ import time
 
 from . import config
 
-PROMPT_VERSION = "triage-prompt-v1.0"
+# v1.1 (after first Claude eval runs): flat work-order fields instead of a nested object (model sometimes
+# returned the nested object as invalid JSON text); stricter "severity" definition so complete messages get
+# no questions; active leaks showing in a ceiling/wall are plumbing.
+PROMPT_VERSION = "triage-prompt-v1.1"
 
 SYSTEM_PROMPT = """You triage residential maintenance requests for a property management firm.
 You only PROPOSE. A human coordinator approves, edits, or rejects everything you write.
 
 Rules:
 - category: exactly one of plumbing, electrical, HVAC, appliance, pest, structural, other.
-  Water touching electrical parts is electrical. Door, window, lock, wall, ceiling, floor, roof and stair problems are structural.
+  Water touching electrical parts is electrical. An active water leak is plumbing, even when it shows up
+  in a ceiling or wall. Other door, window, lock, wall, ceiling, floor, roof and stair problems are structural.
 - urgency: emergency = immediate danger to people or property (gas smell, active flooding, fire or smoke,
   sparking or water near wiring, sewage backup, broken exterior door lock, no way to secure the unit).
   urgent = needs a visit within a day (no heat, no hot water, no AC in heat, only toilet broken, fridge not cooling, contained leak).
   routine = everything else. If unsure between two levels, choose the more serious one and lower your confidence.
 - urgency_rationale: ONE sentence that refers to the tenant's own words.
 - supporting_excerpts: 1-3 short phrases copied EXACTLY, character for character, from the tenant message.
-- missing_info: which of these the message does not state: location (where in the unit), start_time (when it started),
-  severity (how bad / whether it is getting worse), entry_permission (whether staff may enter).
+- missing_info: which of these the message does not state at all:
+  location = where in the unit; start_time = when it started;
+  severity = how big or bad the problem is now. Severity IS stated if the tenant describes size or extent at all
+  (for example "small drip", "steady", "totally dead", "won't stop", "all over the floor");
+  entry_permission = whether staff may enter.
+  Do not list an item the tenant already answered, even partly.
 - clarifying_questions: at most 2, only about items in missing_info, plain language (8th-grade reading level).
-  If nothing is missing, return an empty list.
-- work_order: a short problem_summary and access_notes. The whole work order must stay under 100 words.
+  If missing_info is empty, return an empty list. Safety concerns belong in the urgency rating, not in questions.
+- problem_summary and access_notes: plain text for the work order. Together under 100 words.
   Never promise repair times, never mention costs, never invent facts not in the message.
 - confidence: 0 to 1, how sure you are about category and urgency.
 Call the submit_triage tool with your answer."""
@@ -54,14 +62,11 @@ TOOL_SCHEMA = {
             "missing_info": {"type": "array", "items": {
                 "type": "string", "enum": ["location", "start_time", "severity", "entry_permission"]}},
             "clarifying_questions": {"type": "array", "items": {"type": "string"}},
-            "work_order": {
-                "type": "object",
-                "properties": {"problem_summary": {"type": "string"}, "access_notes": {"type": "string"}},
-                "required": ["problem_summary", "access_notes"],
-            },
+            "problem_summary": {"type": "string"},
+            "access_notes": {"type": "string"},
         },
         "required": ["category", "urgency", "urgency_rationale", "confidence", "supporting_excerpts",
-                     "missing_info", "clarifying_questions", "work_order"],
+                     "missing_info", "clarifying_questions", "problem_summary", "access_notes"],
     },
 }
 

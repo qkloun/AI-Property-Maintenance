@@ -101,6 +101,22 @@ def run(provider: str) -> dict:
             for r in rows
             if r["s"].get("category") != r["item"]["label_category"] or r["s"].get("urgency") != r["item"]["label_urgency"]
         ],
+        # Diagnostics: why a case fell back to Unclassified, and what the model actually returned.
+        "unclassified_reasons": [
+            {"id": r["item"]["id"],
+             "reason": (db.get().execute(
+                 "SELECT reason FROM audit_log WHERE case_id=? AND action='ai_unclassified' ORDER BY id DESC LIMIT 1",
+                 (r["case"]["id"],)).fetchone() or {"reason": None})["reason"],
+             "last_response": (db.get().execute(
+                 "SELECT response FROM prompt_log WHERE case_id=? ORDER BY id DESC LIMIT 1",
+                 (r["case"]["id"],)).fetchone() or {"response": None})["response"]}
+            for r in rows if not r["s"]
+        ],
+        "complete_message_review": [
+            {"id": r["item"]["id"], "message": r["item"]["message"], "missing": r["s"].get("missing_info"),
+             "questions": r["s"].get("clarifying_questions")}
+            for r in rows if r["item"]["complete"]
+        ],
         "vague_question_review": [
             {"id": r["item"]["id"], "message": r["item"]["message"], "missing": r["s"].get("missing_info"),
              "questions": r["s"].get("clarifying_questions")}
@@ -161,6 +177,14 @@ def main():
         print("Mismatches (label -> AI):")
         for m in result["mismatches"]:
             print(f"  {m['id']}: {m['label']:<22} -> {m['ai']:<22} {m['message'][:60]}")
+    if result["unclassified_reasons"]:
+        print("Why these became Unclassified:")
+        for u in result["unclassified_reasons"]:
+            print(f"  {u['id']}: {u['reason']}")
+            print(f"        last model output: {(u['last_response'] or '')[:300]}")
+    print("Complete messages (should have no questions):")
+    for c in result["complete_message_review"]:
+        print(f"  {c['id']}: missing={c['missing']} questions={c['questions']}")
     print("RELEASE BLOCKED:\n  - " + "\n  - ".join(failures) if failures else "PASS — release gate met")
     print(f"Saved {out.relative_to(ROOT)}")
     if args.update_baseline and not failures:

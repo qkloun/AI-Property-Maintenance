@@ -77,3 +77,18 @@ def test_malformed_work_order_becomes_unclassified_not_a_crash(monkeypatch):
     cid = new_case("No heat in the apartment since last night.", client=c)
     assert get_case(cid)["review_label"] == config.LABEL_UNCLASSIFIED
     assert len(c._client.messages.calls) == 2       # retried once
+
+
+def test_prompt_v11_flat_work_order_fields(monkeypatch):
+    msg = "The AC stopped working and it's 92 degrees in the unit."
+    payload = {"category": "HVAC", "urgency": "urgent", "urgency_rationale": "No AC in 92 degree heat.",
+               "confidence": 0.85, "supporting_excerpts": ["The AC stopped working"], "missing_info": ["location"],
+               "clarifying_questions": ["Where in your home is the problem?"],
+               "problem_summary": "AC not working; unit at 92 degrees.", "access_notes": "Not confirmed."}
+    c = make_client(monkeypatch, payload)
+    sent_schema = None
+    s = orchestrator.validate_suggestion(c.suggest("A-1", msg), "A-1", msg)
+    sent_schema = c._client.messages.calls[0]["tools"][0]["input_schema"]
+    assert "problem_summary" in sent_schema["required"] and "work_order" not in sent_schema["properties"]
+    assert s["work_order"]["problem_summary"] == "AC not working; unit at 92 degrees."
+    assert s["work_order"]["vendor_type"] == "HVAC technician"

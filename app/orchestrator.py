@@ -49,7 +49,12 @@ def validate_suggestion(raw: dict, unit_id: str, message: str) -> dict:
     raw = dict(raw)
     for field in ("supporting_excerpts", "missing_info", "clarifying_questions"):
         raw[field] = _decode(raw.get(field), list, field)
-    raw["work_order"] = _decode(raw.get("work_order"), dict, "work_order")
+    # Prompt v1.1 uses flat problem_summary/access_notes fields; the older nested work_order is still accepted.
+    flat_summary = raw.get("problem_summary")
+    if isinstance(flat_summary, str) and flat_summary.strip():
+        raw["work_order"] = {"problem_summary": flat_summary, "access_notes": raw.get("access_notes") or ""}
+    else:
+        raw["work_order"] = _decode(raw.get("work_order"), dict, "work_order")
     cat, urg = raw.get("category"), raw.get("urgency")
     if cat not in config.CATEGORIES:
         raise InvalidSuggestion(f"unknown category {cat!r}")
