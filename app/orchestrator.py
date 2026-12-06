@@ -25,10 +25,31 @@ def word_count(text: str) -> int:
     return len(text.split())
 
 
+def _decode(value, expected: type, field: str):
+    """Models sometimes return a nested object or list as a JSON *string*. Accept that form,
+    reject anything else with InvalidSuggestion (never crash)."""
+    if value is None:
+        return expected()
+    if isinstance(value, str) and expected is not str:
+        try:
+            value = json.loads(value)
+        except (ValueError, TypeError):
+            if expected is list:            # a single bare string -> one-item list
+                return [value]
+            raise InvalidSuggestion(f"{field} is not valid JSON")
+    if not isinstance(value, expected):
+        raise InvalidSuggestion(f"{field} has the wrong type ({type(value).__name__})")
+    return value
+
+
 def validate_suggestion(raw: dict, unit_id: str, message: str) -> dict:
     """Turn raw model output into a trusted suggestion, or raise InvalidSuggestion."""
     if not isinstance(raw, dict):
         raise InvalidSuggestion("response is not an object")
+    raw = dict(raw)
+    for field in ("supporting_excerpts", "missing_info", "clarifying_questions"):
+        raw[field] = _decode(raw.get(field), list, field)
+    raw["work_order"] = _decode(raw.get("work_order"), dict, "work_order")
     cat, urg = raw.get("category"), raw.get("urgency")
     if cat not in config.CATEGORIES:
         raise InvalidSuggestion(f"unknown category {cat!r}")
@@ -117,7 +138,12 @@ def get_suggestion(client, case_id: int | None, unit_id: str, text: str) -> tupl
             last_error = f"invalid AI response: {e}"
             continue
         try:
-            sugg = validate_suggestion(raw, unit_id, text)
+            try:
+                sugg = validate_suggestion(raw, unit_id, text)
+            except InvalidSuggestion:
+                raise
+            except Exception as e:  # any unexpected shape is an invalid response, never a crash
+                raise InvalidSuggestion(f"unexpected response shape: {e!r}") from e
             _log_prompt(case_id, client, prompt, ai_client.dumps(raw), ms, True)
             sugg["latency_ms"] = ms
             return sugg, None

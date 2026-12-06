@@ -50,3 +50,30 @@ def test_claude_adapter_hallucinated_excerpt_is_rejected(monkeypatch):
     c = make_client(monkeypatch, payload)
     with pytest.raises(orchestrator.InvalidSuggestion):
         orchestrator.validate_suggestion(c.suggest("A-1", "Sink leaks"), "A-1", "Sink leaks")
+
+
+def test_work_order_returned_as_json_string_is_accepted(monkeypatch):
+    """Seen in the first real Claude run: nested fields came back as JSON strings."""
+    import json
+    msg = "No heat in the apartment since last night."
+    payload = {"category": "HVAC", "urgency": "urgent", "urgency_rationale": "No heat overnight.", "confidence": 0.9,
+               "supporting_excerpts": json.dumps(["No heat in the apartment"]),
+               "missing_info": json.dumps(["entry_permission"]),
+               "clarifying_questions": json.dumps(["May our team enter your home if you are not there?"]),
+               "work_order": json.dumps({"problem_summary": "No heat since last night.", "access_notes": "Unknown."})}
+    c = make_client(monkeypatch, payload)
+    s = orchestrator.validate_suggestion(c.suggest("A-1", msg), "A-1", msg)
+    assert s["work_order"]["problem_summary"] == "No heat since last night."
+    assert s["supporting_excerpts"] == ["No heat in the apartment"]
+
+
+def test_malformed_work_order_becomes_unclassified_not_a_crash(monkeypatch):
+    from conftest import get_case, new_case
+    from app import config
+    payload = {"category": "HVAC", "urgency": "urgent", "urgency_rationale": "x.", "confidence": 0.9,
+               "supporting_excerpts": ["No heat"], "missing_info": [], "clarifying_questions": [],
+               "work_order": "fix the heat please"}
+    c = make_client(monkeypatch, payload)
+    cid = new_case("No heat in the apartment since last night.", client=c)
+    assert get_case(cid)["review_label"] == config.LABEL_UNCLASSIFIED
+    assert len(c._client.messages.calls) == 2       # retried once
