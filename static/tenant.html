@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Submit a Maintenance Request</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="tenant">
+  <header>
+    <h1>Maintenance Request</h1>
+    <p class="muted">Tell us what's wrong in your home. A team member reviews every request.</p>
+  </header>
+
+  <div class="emergency-note">If there is fire, a strong gas smell, or someone is hurt, leave the unit and call 911 first.</div>
+
+  <form id="req" class="panel">
+    <div class="grid2">
+      <div><label for="unit_id">Unit number *</label><input id="unit_id" name="unit_id" placeholder="e.g. B-203"></div>
+      <div><label for="tenant_name">Your name</label><input id="tenant_name" name="tenant_name"></div>
+      <div><label for="tenant_phone">Phone</label><input id="tenant_phone" name="tenant_phone"></div>
+      <div><label for="tenant_email">Email</label><input id="tenant_email" name="tenant_email" type="email"></div>
+    </div>
+    <label for="message">What is the problem? *</label>
+    <textarea id="message" name="message" rows="5" placeholder="Where is it, when did it start, how bad is it, and can we come in if you're not home?"></textarea>
+    <label for="photo">Photo (optional)</label>
+    <input id="photo" name="photo" type="file" accept="image/*">
+    <p class="small muted">Your name, phone and email are kept separate and are never shared with the AI assistant.</p>
+    <div class="row"><button class="primary" type="submit">Submit request</button><span id="reqmsg"></span></div>
+  </form>
+
+  <div class="panel" style="margin-top:1rem">
+    <h2>Check a request</h2>
+    <div class="grid2">
+      <div><label for="s_id">Request number</label><input id="s_id"></div>
+      <div><label for="s_unit">Unit number</label><input id="s_unit"></div>
+    </div>
+    <div class="row" style="margin-top:.6rem"><button id="check">Check status</button></div>
+    <div id="statusOut"></div>
+  </div>
+  <p class="small muted" style="margin-top:1.5rem">Staff? <a href="/staff">Open the coordinator workbench</a>.</p>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+$("req").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  fd.set("channel", "web");
+  fd.set("submitted_at", new Date().toISOString());
+  if (!$("photo").files.length) fd.delete("photo");
+  $("reqmsg").textContent = "Sending…";
+  const r = await fetch("/api/requests", { method: "POST", body: fd });
+  const j = await r.json();
+  if (!r.ok) { $("reqmsg").innerHTML = `<span class="error">${esc(j.detail)}</span>`; return; }
+  $("reqmsg").innerHTML = `<span class="ok">Received! Your request number is #${j.request_id}.</span>`;
+  $("s_id").value = j.request_id; $("s_unit").value = fd.get("unit_id");
+  e.target.reset();
+});
+
+async function check() {
+  const id = $("s_id").value.trim(), unit = $("s_unit").value.trim();
+  const r = await fetch(`/api/requests/${encodeURIComponent(id)}/status?unit_id=${encodeURIComponent(unit)}`);
+  const j = await r.json();
+  if (!r.ok) { $("statusOut").innerHTML = `<p class="error">${esc(j.detail)}</p>`; return; }
+  let html = `<div class="notice"><b>Status:</b> ${esc(j.status)}</div>`;
+  for (const m of j.messages) html += `<div class="message small" style="margin-bottom:.5rem">${esc(m.body)}<div class="muted">${esc(m.at)}</div></div>`;
+  if (j.status === "Awaiting Tenant Info") {
+    html += `<label for="reply">Your answer</label><textarea id="reply"></textarea>
+             <div class="row" style="margin-top:.5rem"><button class="primary" id="sendReply">Send answer</button><span id="replyMsg"></span></div>`;
+  }
+  $("statusOut").innerHTML = html;
+  if ($("sendReply")) $("sendReply").onclick = async () => {
+    const fd = new FormData(); fd.set("unit_id", unit); fd.set("message", $("reply").value);
+    const rr = await fetch(`/api/requests/${id}/reply`, { method: "POST", body: fd });
+    const jj = await rr.json();
+    $("replyMsg").innerHTML = rr.ok ? '<span class="ok">Thanks — sent.</span>' : `<span class="error">${esc(jj.detail)}</span>`;
+    if (rr.ok) setTimeout(check, 800);
+  };
+}
+$("check").onclick = check;
+</script>
+</body>
+</html>

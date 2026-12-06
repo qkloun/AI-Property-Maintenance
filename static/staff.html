@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maintenance Intake — Workbench</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<!-- Login (NFR-02) -->
+<div id="loginView" class="login panel hidden">
+  <h1>Staff sign in</h1>
+  <p class="muted small">Demo accounts: <b>coordinator / coord123</b> or <b>manager / manager123</b></p>
+  <label for="lu">Username</label><input id="lu" value="coordinator">
+  <label for="lp">Password</label><input id="lp" type="password" value="coord123">
+  <div class="row" style="margin-top:.8rem"><button class="primary" id="loginBtn">Sign in</button><span id="loginErr" class="error"></span></div>
+</div>
+
+<div id="appView" class="hidden">
+  <div class="topbar">
+    <h1 style="margin:0">Maintenance Intake</h1>
+    <span class="badge" id="modelBadge"></span>
+    <span class="spacer"></span>
+    <span id="who"></span>
+    <button id="logoutBtn">Sign out</button>
+  </div>
+  <div class="layout">
+    <div class="col">
+      <div id="alerts" class="alerts"></div>
+      <div class="tabs" id="tabs">
+        <button data-view="coordinator" class="active">Review queue</button>
+        <button data-view="manager">Manager</button>
+        <button data-view="closed">Done</button>
+        <button data-view="outbox">Outbox</button>
+        <button data-view="audit">Audit log</button>
+        <button data-view="prompts">Prompt log</button>
+      </div>
+      <div id="list"></div>
+      <div class="demo" id="demo">
+        <b>Demo controls</b> <span class="muted">(prototype only)</span>
+        <div class="row" style="margin-top:.4rem">
+          <button id="dLoad">+ 8 sample requests</button>
+          <button id="dClock15">Clock +16 min</button>
+          <button id="dClock4h">Clock +4 h</button>
+        </div>
+        <div class="row" style="margin-top:.4rem">
+          <label class="row small" style="margin:0;font-weight:500"><input type="checkbox" id="dOutage" style="width:auto"> AI outage</label>
+          <label class="row small" style="margin:0;font-weight:500"><input type="checkbox" id="dNotify" style="width:auto"> Notification failure</label>
+          <span class="muted small" id="dClock"></span>
+        </div>
+      </div>
+    </div>
+    <div class="col" id="detail">
+      <div class="panel muted">Select a case from the queue.</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let token = sessionStorage.getItem("mi_token"), me = null, view = "coordinator", selected = null, cfg = null;
+const CATS = ["plumbing","electrical","HVAC","appliance","pest","structural","other"];
+const URGS = ["emergency","urgent","routine"];
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}), ...(opts.headers || {}) } });
+  if (r.status === 401) { showLogin(); throw new Error("Login required"); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || r.statusText);
+  return j;
+}
+const post = (p, body) => api(p, { method: "POST", body: JSON.stringify(body || {}) });
+
+function showLogin() { $("loginView").classList.remove("hidden"); $("appView").classList.add("hidden"); }
+async function start() {
+  try { me = await api("/api/me"); } catch { return showLogin(); }
+  $("loginView").classList.add("hidden"); $("appView").classList.remove("hidden");
+  $("who").textContent = `${me.display_name} (${me.role})`;
+  await loadCfg(); refresh();
+}
+$("loginBtn").onclick = async () => {
+  try {
+    const j = await fetch("/api/login", { method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ username: $("lu").value, password: $("lp").value }) });
+    const d = await j.json(); if (!j.ok) throw new Error(d.detail);
+    token = d.token; sessionStorage.setItem("mi_token", token); start();
+  } catch (e) { $("loginErr").textContent = e.message; }
+};
+$("logoutBtn").onclick = async () => { await post("/api/logout"); token = null; sessionStorage.removeItem("mi_token"); showLogin(); };
+
+async function loadCfg() {
+  cfg = await api("/api/config");
+  $("modelBadge").textContent = `AI: ${cfg.model_version} · ${cfg.prompt_version}`;
+  $("demo").classList.toggle("hidden", !cfg.demo_mode);
+  $("dOutage").checked = cfg.ai_outage; $("dNotify").checked = cfg.notify_failure;
+  $("dClock").textContent = "Clock: " + cfg.clock.replace("T", " ");
+}
+
+$("tabs").onclick = (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  view = b.dataset.view; [...$("tabs").children].forEach(x => x.classList.toggle("active", x === b)); refresh();
+};
+
+const ubadge = (u) => u ? `<span class="badge b-${u}">${esc(u)}</span>` : `<span class="badge b-grey">unclassified</span>`;
+
+async function refresh() {
+  await loadAlerts();
+  if (view === "outbox") return renderOutbox();
+  if (view === "audit") return renderAudit();
+  if (view === "prompts") return renderPrompts();
+  const cases = await api("/api/queue?view=" + view);
+  $("list").innerHTML = cases.length ? cases.map(c => `
+    <div class="case-item u-${c.effective_urgency || "none"} ${c.id === selected ? "sel" : ""}" data-id="${c.id}">
+      <div class="row" style="gap:.4rem">
+        <b>#${c.id}</b> <span class="muted">${esc(c.unit_id)}</span> ${ubadge(c.effective_urgency)}
+        ${c.ai_suggestion ? `<span class="badge">${esc((c.ai_suggestion||{}).category)}</span>` : ""}
+        <span class="badge b-grey">${esc(c.status)}</span>
+        ${c.overdue ? '<span class="badge b-overdue">OVERDUE</span>' : ""}
+        ${c.priority_review ? '<span class="badge b-urgent">priority review</span>' : ""}
+        ${c.needs_manager ? '<span class="badge b-ai">manager approval</span>' : ""}
+      </div>
+      <p class="msg">${esc(c.message)}</p>
+      <div class="small muted">${esc(c.review_label)} · ${esc(c.submitted_at.replace("T"," "))}</div>
+    </div>`).join("") : `<div class="panel muted">Nothing here.</div>`;
+  $("list").querySelectorAll(".case-item").forEach(el => el.onclick = () => { selected = +el.dataset.id; refresh(); showCase(selected); });
+}
+
+async function loadAlerts() {
+  const al = await api("/api/alerts");
+  $("alerts").innerHTML = al.slice(0, 6).map(a => `
+    <div class="alert ${esc(a.kind)}"><div><b>${esc(a.kind.replace("_"," "))}</b> — ${esc(a.message)}
+      <div class="small muted">${esc(a.at.replace("T"," "))}</div></div>
+      <button class="x" data-ack="${a.id}">dismiss</button>
+      ${a.case_id ? `<button class="x" data-open="${a.case_id}" style="margin-left:0">open</button>` : ""}</div>`).join("");
+  $("alerts").querySelectorAll("[data-ack]").forEach(b => b.onclick = async () => { await post(`/api/alerts/${b.dataset.ack}/ack`); loadAlerts(); });
+  $("alerts").querySelectorAll("[data-open]").forEach(b => b.onclick = () => { selected = +b.dataset.open; showCase(selected); });
+}
+
+function highlight(text, excerpts) {
+  let html = esc(text);
+  for (const ex of (excerpts || []).sort((a,b) => b.length - a.length)) {
+    const e = esc(ex); const i = html.toLowerCase().indexOf(e.toLowerCase());
+    if (i >= 0) html = html.slice(0, i) + "<mark>" + html.slice(i, i + e.length) + "</mark>" + html.slice(i + e.length);
+  }
+  return html;
+}
+const opt = (list, v) => list.map(x => `<option ${x === v ? "selected" : ""}>${x}</option>`).join("");
+
+async function showCase(id) {
+  let d; try { d = await api(`/api/cases/${id}`); } catch (e) { $("detail").innerHTML = `<div class="panel error">${esc(e.message)}</div>`; return; }
+  const c = d.case, s = c.ai_suggestion, fin = c.final_decision, wo = (fin || (s && s.work_order) || {});
+  const open = ["Received","AI Suggested","Awaiting Tenant Info","Escalated"].includes(c.status);
+  const reviewed = c.review_label !== "AI suggestion – not reviewed";
+  const needsMgr = c.needs_manager, isMgr = me.role === "manager";
+  const aiWo = s ? s.work_order : null;
+  const diffRows = (fin && aiWo) ? ["category","urgency","problem_summary","access_notes","vendor_type"].map(k =>
+      `<tr class="${fin[k] !== aiWo[k] ? "changed" : ""}"><td>${k}</td><td>${esc(aiWo[k])}</td><td>${esc(fin[k])}</td></tr>`).join("") : "";
+
+  $("detail").innerHTML = `
+  <div class="panel">
+    <div class="row"><h2 style="margin:0">Case #${c.id} · Unit ${esc(c.unit_id)}</h2>${ubadge(c.effective_urgency)}
+      <span class="badge b-grey">${esc(c.status)}</span>${c.overdue ? '<span class="badge b-overdue">OVERDUE</span>' : ""}</div>
+    <p class="small muted">Submitted ${esc(c.submitted_at.replace("T"," "))} via ${esc(c.channel)} · review deadline ${esc(c.review_deadline.replace("T"," "))}
+      ${d.contact ? ` · Tenant: ${esc(d.contact.name || "—")} ${esc(d.contact.phone || "")} ${esc(d.contact.email || "")}` : ""}</p>
+
+    ${c.escalated ? `<div class="controlpt"><b>Escalated (Policy check):</b> ${esc(c.escalation_reason)}</div>` : ""}
+    ${c.needs_manager ? `<div class="controlpt"><b>Waiting for property manager:</b> ${esc(c.manager_reason)}</div>` : ""}
+    ${c.priority_review && !c.escalated ? `<div class="controlpt"><b>Priority human review:</b> the AI was unsure about this request.</div>` : ""}
+
+    <h3>Tenant message</h3>
+    <div class="message">${highlight(c.message, s && s.supporting_excerpts)}</div>
+    ${d.replies.map(r => `<div class="message small" style="margin-top:.4rem"><b>Tenant follow-up</b> (${esc(r.at.replace("T"," "))}): ${esc(r.message)}</div>`).join("")}
+    ${c.has_photo ? `<p><a href="#" id="photoLink">View attached photo</a> <span class="small muted">(stored, not analyzed)</span></p><img id="photoImg" style="max-width:100%;display:none">` : ""}
+
+    <div class="ai-box ${reviewed ? "reviewed" : ""}">
+      <div class="row"><span class="ai-label">${esc(c.review_label)}</span>
+        ${s ? `<span class="small muted">${esc(s.model_version)} · ${esc(s.prompt_version)} · confidence ${Math.round(s.confidence*100)}%</span>` : ""}</div>
+      ${s ? `
+        <p style="margin:.5rem 0"><b>Category:</b> ${esc(s.category)} &nbsp; <b>Urgency:</b> ${esc(s.urgency)}</p>
+        <p style="margin:.25rem 0"><b>Why:</b> ${esc(s.urgency_rationale)}</p>
+        <p style="margin:.25rem 0" class="small"><b>Supporting excerpts:</b> ${s.supporting_excerpts.map(e => `<mark>“${esc(e)}”</mark>`).join(" ")}</p>
+        <p style="margin:.25rem 0" class="small"><b>Missing info:</b> ${s.missing_info.length ? esc(s.missing_info.join(", ").replaceAll("_"," ")) : "none"}</p>`
+      : `<p>No AI suggestion. Triage this request by hand using the fields below.</p>`}
+    </div>
+
+    ${open ? `
+    <h3>Work order (edit before approving)</h3>
+    <div class="grid2">
+      <div><label>Category</label><select id="fCat">${opt(CATS, wo.category)}</select></div>
+      <div><label>Urgency</label><select id="fUrg">${opt(URGS, fin ? fin.urgency : (c.escalated ? "emergency" : (wo.urgency || "routine")))}</select></div>
+    </div>
+    <label>Problem summary</label><textarea id="fSum">${esc(wo.problem_summary || "")}</textarea>
+    <div class="grid2">
+      <div><label>Access notes</label><input id="fAcc" value="${esc(wo.access_notes || "")}"></div>
+      <div><label>Vendor type</label><input id="fVen" value="${esc(wo.vendor_type || "")}" placeholder="auto from category"></div>
+      <div><label>Estimated cost ($) <span class="muted small">— over $${d.cost_threshold} goes to manager</span></label><input id="fCost" type="number" min="0" step="1" value="${c.estimated_cost ?? ""}"></div>
+      <div><label>Reason for change (optional)</label><input id="fReason"></div>
+    </div>
+    <h3 style="margin-top:1rem">Clarifying questions for tenant</h3>
+    <input id="q1" value="${esc((s && s.clarifying_questions[0]) || "")}" placeholder="Question 1">
+    <input id="q2" style="margin-top:.4rem" value="${esc((s && s.clarifying_questions[1]) || "")}" placeholder="Question 2 (optional)">
+    <div class="actions">
+      ${needsMgr && isMgr ? `<button class="primary" id="aApprove">Approve as manager &amp; dispatch</button><button id="aReturn">Return to coordinator</button>` :
+        needsMgr ? `<span class="muted">Waiting for the property manager to approve.</span>` :
+        `<button class="primary" id="aApprove">Approve &amp; dispatch</button>`}
+      ${!needsMgr ? `<button id="aQuestions">Send questions to tenant</button>` : ""}
+      ${c.status !== "Escalated" ? `<button class="warn" id="aEscalate">Escalate</button>` : ""}
+      <button class="danger" id="aReject">Reject</button>
+      ${!s && c.status === "Received" ? `<button id="aRerun">Re-run AI</button>` : ""}
+    </div>
+    <div id="actMsg" style="margin-top:.5rem"></div>` : ""}
+
+    ${c.status === "Approved" ? `<div class="actions"><span class="error">Notification failed — case stays Approved.</span><button class="primary" id="aRetry">Retry notification</button></div><div id="actMsg"></div>` : ""}
+    ${c.status === "Dispatched" ? `<div class="actions"><button class="primary" id="aClose">Mark repair complete (Close)</button></div><div id="actMsg"></div>` : ""}
+
+    ${diffRows ? `<h3 style="margin-top:1.2rem">AI proposal vs. human decision</h3>
+      <table class="diff"><tr><th>Field</th><th>AI proposed</th><th>Final</th></tr>${diffRows}</table>` : ""}
+
+    ${d.outbox.length ? `<h3 style="margin-top:1.2rem">Sent messages</h3><table><tr><th>To</th><th>Kind</th><th>Approved by</th><th>Delivered</th></tr>
+      ${d.outbox.map(o => `<tr><td>${esc(o.recipient_type)}: ${esc(o.recipient)}</td><td>${esc(o.kind)}</td><td>${esc(o.approved_by)}</td><td>${o.delivered ? "yes" : "FAILED"}</td></tr>`).join("")}</table>` : ""}
+
+    <h3 style="margin-top:1.2rem">History</h3>
+    <table><tr><th>Time</th><th>User</th><th>Action</th><th>Detail</th></tr>
+      ${d.audit.map(a => `<tr><td class="small">${esc(a.at.replace("T"," "))}</td><td>${esc(a.user_id)}</td><td>${esc(a.action)}</td>
+        <td>${a.action === "status_change" ? `${esc(a.before_value)} → ${esc(a.after_value)}` : ""}${a.reason ? `<div class="muted">${esc(a.reason)}</div>` : ""}</td></tr>`).join("")}
+    </table>
+  </div>`;
+
+  const msg = (t, ok) => { const el = $("actMsg"); if (el) el.innerHTML = `<span class="${ok ? "ok" : "error"}">${esc(t)}</span>`; };
+  const act = async (fn) => { try { const r = await fn(); await refresh(); await showCase(id); if (r) msg(r, true); } catch (e) { msg(e.message, false); } };
+  const edits = () => ({ category: $("fCat").value, urgency: $("fUrg").value, problem_summary: $("fSum").value,
+                         access_notes: $("fAcc").value, ...($("fVen").value ? { vendor_type: $("fVen").value } : {}) });
+  const cost = () => $("fCost").value === "" ? null : Number($("fCost").value);
+
+  if ($("photoLink")) $("photoLink").onclick = async (e) => { e.preventDefault();
+    const r = await fetch(`/api/cases/${id}/photo`, { headers: { Authorization: "Bearer " + token } });
+    $("photoImg").src = URL.createObjectURL(await r.blob()); $("photoImg").style.display = "block"; };
+  if ($("aApprove")) $("aApprove").onclick = () => act(async () => {
+    const r = await post(`/api/cases/${id}/approve`, { edits: edits(), estimated_cost: cost(), reason: $("fReason").value || null });
+    return r.routed_to_manager ? "Sent to the property manager: " + r.reasons.join("; ") : r.dispatched ? "Approved and dispatched." : "Approved, but notification failed.";
+  });
+  if ($("aReturn")) $("aReturn").onclick = () => act(() => post(`/api/cases/${id}/manager-return`, { reason: prompt("Reason for returning?") }));
+  if ($("aQuestions")) $("aQuestions").onclick = () => act(async () => {
+    await post(`/api/cases/${id}/questions`, { questions: [$("q1").value, $("q2").value].filter(Boolean) }); return "Questions sent to tenant.";
+  });
+  if ($("aEscalate")) $("aEscalate").onclick = () => act(() => post(`/api/cases/${id}/escalate`, { reason: prompt("Why escalate?") || "Escalated by reviewer" }));
+  if ($("aReject")) $("aReject").onclick = () => act(() => post(`/api/cases/${id}/reject`, { reason: prompt("Reason for rejecting (optional)") }));
+  if ($("aRerun")) $("aRerun").onclick = () => act(() => post(`/api/cases/${id}/reprocess`));
+  if ($("aRetry")) $("aRetry").onclick = () => act(() => post(`/api/cases/${id}/retry`));
+  if ($("aClose")) $("aClose").onclick = () => act(() => post(`/api/cases/${id}/close`, {}));
+}
+
+async function renderOutbox() {
+  const rows = await api("/api/outbox");
+  $("list").innerHTML = `<div class="panel"><p class="small muted">Simulated Notification service. Every row has a human approver.</p><table>
+    <tr><th>Case</th><th>To</th><th>Approved by</th><th>Message</th></tr>
+    ${rows.map(o => `<tr><td>#${o.case_id}</td><td>${esc(o.recipient_type)}<div class="muted">${esc(o.recipient)}</div></td><td>${esc(o.approved_by)}${o.delivered ? "" : '<div class="error">failed</div>'}</td><td><pre>${esc(o.body)}</pre></td></tr>`).join("")}</table></div>`;
+}
+async function renderAudit() {
+  const rows = await api("/api/audit");
+  $("list").innerHTML = `<div class="panel"><table><tr><th>Time</th><th>Case</th><th>User</th><th>Action</th></tr>
+    ${rows.map(a => `<tr><td class="small">${esc(a.at.replace("T"," "))}</td><td>${a.case_id ? "#" + a.case_id : ""}</td><td>${esc(a.user_id)}</td><td>${esc(a.action)}${a.reason ? `<div class="muted">${esc(a.reason)}</div>` : ""}</td></tr>`).join("")}</table></div>`;
+}
+async function renderPrompts() {
+  const rows = await api("/api/prompt-log");
+  $("list").innerHTML = `<div class="panel"><p class="small muted">Everything sent to the AI model (NFR-01: no names, phones or emails).</p><table>
+    <tr><th>Case</th><th>Model</th><th>Prompt (tenant part)</th></tr>
+    ${rows.map(p => `<tr><td>#${p.case_id}<div class="muted">${p.ok ? "ok" : "failed"}</div></td><td class="small">${esc(p.model_version)}<br>${p.latency_ms ?? "—"} ms</td><td><pre>${esc(p.prompt.split("---")[1] || p.prompt)}</pre></td></tr>`).join("")}</table></div>`;
+}
+
+// demo controls
+$("dLoad").onclick = async () => { await post("/api/demo/load-samples?count=8"); setTimeout(refresh, 600); };
+$("dClock15").onclick = async () => { await post("/api/demo/advance-clock", { minutes: 16 }); await loadCfg(); refresh(); };
+$("dClock4h").onclick = async () => { await post("/api/demo/advance-clock", { minutes: 241 }); await loadCfg(); refresh(); };
+$("dOutage").onchange = async (e) => { await post("/api/demo/ai-outage", { on: e.target.checked }); loadCfg(); };
+$("dNotify").onchange = async (e) => { await post("/api/demo/notify-failure", { on: e.target.checked }); loadCfg(); };
+
+setInterval(() => { if (me && !document.hidden && ["coordinator","manager","closed"].includes(view)) refresh(); }, 5000);
+start();
+</script>
+</body>
+</html>
