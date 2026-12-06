@@ -4,16 +4,25 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Submit a Maintenance Request</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/style.css?v=12">
 </head>
 <body>
+<div class="topbar">
+  <h1 class="brand"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>Maintenance Intake</h1>
+  <span class="badge">Tenant requests</span>
+  <span class="spacer"></span>
+  <a class="staff-link" href="/staff">Staff sign in</a>
+</div>
 <div class="tenant">
   <header>
-    <h1>Maintenance Request</h1>
+    <h1>Report a maintenance problem</h1>
     <p class="muted">Tell us what's wrong in your home. A team member reviews every request.</p>
   </header>
 
-  <div class="emergency-note">If there is fire, a strong gas smell, or someone is hurt, leave the unit and call 911 first.</div>
+  <div class="emergency-note" role="note">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+    <div><b>Emergency?</b> If there is a fire, a strong gas smell, or someone is hurt, leave the unit and <b>call 911 first</b>. Then send us a request.</div>
+  </div>
 
   <form id="req" class="panel">
     <div class="grid2">
@@ -25,9 +34,19 @@
     <label for="message">What is the problem? *</label>
     <textarea id="message" name="message" rows="5" placeholder="Where is it, when did it start, how bad is it, and can we come in if you're not home?"></textarea>
     <label for="photo">Photo (optional)</label>
-    <input id="photo" name="photo" type="file" accept="image/*">
+    <input id="photo" name="photo" type="file" accept="image/*" class="visually-hidden">
+    <label for="photo" id="photoPick" class="photo-pick">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+      Add a photo
+    </label>
+    <div id="photoPreview" class="photo-preview hidden">
+      <img id="photoThumb" alt="Selected photo">
+      <div class="photo-meta"><span id="photoName"></span><span class="small muted" id="photoSize"></span></div>
+      <button type="button" id="photoRemove" class="danger">Remove</button>
+    </div>
+    <p id="photoErr" class="small error hidden"></p>
     <p class="small muted">Your name, phone and email are kept separate and are never shared with the AI assistant.</p>
-    <div class="row"><button class="primary" type="submit">Submit request</button><span id="reqmsg"></span></div>
+    <div class="row submit-row"><button class="primary" type="submit">Submit request</button><span id="reqmsg"></span></div>
   </form>
 
   <div class="panel" style="margin-top:1rem">
@@ -36,15 +55,37 @@
       <div><label for="s_id">Request number</label><input id="s_id"></div>
       <div><label for="s_unit">Unit number</label><input id="s_unit"></div>
     </div>
-    <div class="row" style="margin-top:.6rem"><button id="check">Check status</button></div>
+    <div class="row submit-row" style="margin-top:.6rem"><button id="check">Check status</button></div>
     <div id="statusOut"></div>
   </div>
-  <p class="small muted" style="margin-top:1.5rem">Staff? <a href="/staff">Open the coordinator workbench</a>.</p>
 </div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+const MAX_PHOTO = 10 * 1024 * 1024;   // same limit the server enforces
+let photoUrl = null;
+function clearPhoto() {
+  $("photo").value = "";
+  if (photoUrl) { URL.revokeObjectURL(photoUrl); photoUrl = null; }
+  $("photoPreview").classList.add("hidden"); $("photoPick").classList.remove("hidden");
+}
+function showPhotoError(msg) { $("photoErr").textContent = msg; $("photoErr").classList.toggle("hidden", !msg); }
+$("photo").addEventListener("change", () => {
+  const f = $("photo").files[0];
+  showPhotoError("");
+  if (!f) return clearPhoto();
+  if (!f.type.startsWith("image/")) { clearPhoto(); return showPhotoError("Please choose an image file (for example a .jpg or .png)."); }
+  if (f.size > MAX_PHOTO) { clearPhoto(); return showPhotoError(`That photo is ${(f.size / 1048576).toFixed(1)} MB. Please choose one under 10 MB.`); }
+  if (photoUrl) URL.revokeObjectURL(photoUrl);
+  photoUrl = URL.createObjectURL(f);
+  $("photoThumb").src = photoUrl;
+  $("photoName").textContent = f.name;
+  $("photoSize").textContent = f.size < 1048576 ? `${Math.round(f.size / 1024)} KB` : `${(f.size / 1048576).toFixed(1)} MB`;
+  $("photoPreview").classList.remove("hidden"); $("photoPick").classList.add("hidden");
+});
+$("photoRemove").onclick = () => { clearPhoto(); showPhotoError(""); };
 
 $("req").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -58,7 +99,7 @@ $("req").addEventListener("submit", async (e) => {
   if (!r.ok) { $("reqmsg").innerHTML = `<span class="error">${esc(j.detail)}</span>`; return; }
   $("reqmsg").innerHTML = `<span class="ok">Received! Your request number is #${j.request_id}.</span>`;
   $("s_id").value = j.request_id; $("s_unit").value = fd.get("unit_id");
-  e.target.reset();
+  e.target.reset(); clearPhoto();
 });
 
 async function check() {

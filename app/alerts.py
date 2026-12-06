@@ -15,11 +15,20 @@ def exists(case_id: int, kind: str) -> bool:
     return db.get().execute("SELECT 1 FROM alerts WHERE case_id=? AND kind=?", (case_id, kind)).fetchone() is not None
 
 
+# Alerts that only matter while a case still waits for a decision. Once the case is
+# Approved, Dispatched or Closed they are resolved and no longer shown (they stay in the table).
+RESOLVED_BY_DECISION = ("emergency", "overdue", "manager_approval")
+DECIDED_STATUSES = ("Approved", "Dispatched", "Closed")
+
+
 def for_role(role: str, include_ack: bool = False) -> list[dict]:
-    q = "SELECT * FROM alerts WHERE (',' || recipients || ',') LIKE ?"
+    q = ("SELECT a.* FROM alerts a LEFT JOIN cases c ON c.id = a.case_id "
+         "WHERE (',' || a.recipients || ',') LIKE ? "
+         "AND NOT (a.kind IN (?,?,?) AND c.status IN (?,?,?))")
     if not include_ack:
-        q += " AND acknowledged=0"
-    rows = db.get().execute(q + " ORDER BY id DESC LIMIT 200", (f"%,{role},%",)).fetchall()
+        q += " AND a.acknowledged=0"
+    rows = db.get().execute(q + " ORDER BY a.id DESC LIMIT 200",
+                            (f"%,{role},%", *RESOLVED_BY_DECISION, *DECIDED_STATUSES)).fetchall()
     return [dict(r) for r in rows]
 
 

@@ -1,9 +1,9 @@
 # AI Usage Record
 
 This file records how I used generative AI on this project, as required by the CEN 4010 Final Project
-instructions. Sections in *[brackets]* are mine to fill in.
+instructions.
 
-**Assistant used for development:** Claude (Anthropic, claude.ai), December 3–5, 2026.
+**Assistant used for development:** Claude (Anthropic, claude.ai), December 3–6, 2026.
 **Model used inside the running app:** `claude-haiku-5-5` through the Anthropic API (see `app/ai_client.py`).
 That model is part of the product. It is separate from the assistant that helped build it.
 
@@ -19,7 +19,8 @@ That model is part of the product. It is separate from the assistant that helped
 | Real-model evaluation runs | Run by me; results in `docs/eval/` |
 | Diagnosing and fixing problems found in those runs | Fixes proposed by Claude; applied and checked by me |
 | README | template drafted by Claude; Had to revise project structure, make it easier to read and include local use instructions.  |
-| Commit history | I committed the code in multiple parts over many days (see below) |
+| Workbench and tenant-page improvements (Dec 6) | Requested, tested and accepted or rejected by me; implemented by Claude (see step 5) |
+| Commit history | I committed the code in multiple parts over many days (see step 3) |
 
 ## How the work went
 
@@ -36,11 +37,16 @@ That model is part of the product. It is separate from the assistant that helped
    Claude proposed answers, and they're listed under "Interpretations" in the README so they can be reviewed.
    It also found copy-paste duplicates in my report.
 
-3. **Choosing the next step.** I compared the prototype with the Final Project instructions and grading criteria and
+3. **Commit history.** I asked Claude to split the generated code into three snapshots that follow my implementation
+   order (storage and intake, then the AI and Policy check, then the workbench and UI), and I reviewed and committed
+   one per day. The commit dates show when I reviewed and committed each part, not when the code was written; the
+   first three snapshots were generated on Dec 3–4. Later fixes and UI changes were committed as I made them.
+
+4. **Choosing the next step.** I compared the prototype with the Final Project instructions and grading criteria and
    listed the gaps: AI-use record, real validation evidence, report, demo link, repo extras. I did real-model
    validation first, because the 95% from the offline stand-in proved nothing. The same AI wrote its rules and the labels.
 
-4. **Real-model validation.** Running the eval against Claude itself found problems the offline tests missed.
+5. **Real-model validation.** Running the eval against Claude itself found problems the offline tests missed.
    I fixed them one run at a time:
    - **Diagnostics before guessing.** When cases failed without a reason, we added diagnostics to the eval script
      instead of guessing at a fix.
@@ -59,17 +65,58 @@ That model is part of the product. It is separate from the assistant that helped
 
    The prompt v1.1 changes: flat work-order fields, a stricter definition of "severity," and active leaks count as plumbing.
 
+6. **Using it and refining the interface.** After running the app myself, I asked for changes to make it easier
+   to use day to day. Claude implemented each one and checked it in a test browser; I tested it and kept or
+   rejected it.
+
+| What I asked for | What was added | Where |
+|---|---|---|
+| Less clutter in each case | Case history collapsed into a dropdown | `static/staff.html` |
+| Easier to read tenant details | Tenant name, phone and email on their own line | `static/staff.html` |
+| Remove redundant overdue cards | First merged into one line; then, at my request, all alerts moved into a notification bell with a red count. Emergencies also stay visible as a red line above the queue (FR-04) | `static/staff.html`, `static/style.css` |
+| Cleaner top bar | Sign out under the user name; wrench icon beside the title | `static/staff.html`, `static/style.css` |
+| Make it clear questions can be edited | Pencil icon and labels on the question boxes | `static/staff.html`, `static/style.css` |
+| Clearer case layout | Order: tenant message, escalation notice, then the AI suggestion, collapsed with details on click | `static/staff.html`, `static/style.css` |
+| Better photo handling | Thumbnail in the case, full-size view on click | `static/staff.html`, `static/style.css` |
+| Improve the tenant page | Matching header, photo preview with size and type checks, phone layout, easier-to-read emergency notice | `static/tenant.html`, `static/style.css` |
+
+   Testing the app this way also found two defects, which were fixed:
+   - **Wrong buttons after switching users.** After signing out as coordinator and in as manager, the open case
+     still showed the coordinator's buttons. Fixed so signing out clears the view and signing in redraws it.
+   - **Emergency line not clearing.** Decided cases stayed in the red emergency line and the bell count. Fixed in
+     `app/alerts.py` so alerts stop showing once a case is Approved, Dispatched or Closed, with 3 new tests
+     (`tests/test_alerts_resolved.py`; 61 tests total).
+
 ## What I reviewed
 
-*[Fill in specifically. For example: which files you read line by line, what you checked in `policy.py`
-(the emergency keywords), how you confirmed nothing is sent without approval, what you tried in the demo UI.]*
+- **Tests.** I ran the full test suite after every commit and every change. I went through the test files to check that each one is named after the requirement it covers(FR/NFR IDs), so every requirement in my design traces to at least one test.
+- **Emergency words.** I checked the emergency keyword list in `app/policy.py` against the six signals in FR-04
+  (gas smell, active flooding, fire or smoke, sparking wiring, sewage backup, broken exterior lock), including the
+  "water near electrical" rule that catches disguised cases like "slight drip near the breaker box."
+- **Real-model results.** I ran the evaluation against Claude four times and read each result: the mismatches,
+  why cases became Unclassified, and whether any emergency was missed. I kept the failed runs as evidence and only
+  saved a passing run as the baseline.
+- **Logic, by using the app.** I used the workbench as both coordinator and manager and the tenant page as a
+  tenant. This is how I found logic problems: the manager saw the coordinator's buttons after switching users,
+  decided cases stayed in the emergency line and bell count, and overdue alerts duplicated the OVERDUE label.
+  I reported each one, decided how it should behave, and re-tested the fix.
+- **Human approval.** I checked that a $750 approval goes to the manager instead of being dispatched, that a
+  coordinator cannot approve it, and that nothing appears in the Outbox until a person approves it.
+- **Privacy.** I checked the Prompt log to confirm no tenant names, phone numbers or emails are sent to the AI.
+- **Documentation.** I reviewed and rewrote the README and this record, and checked that the test counts,
+  run steps and demo walkthrough match what the app actually does.
 
 ## AI output I rejected or changed
 
 - The original response validator assumed a format the real model didn't always use. Revised (run 0).
 - Prompt v1.0 was revised to v1.1 after runs 1–2 (table above).
 - I had to update the readme to be simpler/easier to digest for people to read as it had an unneccessary amount of words. Furthermore, I also had to update the file structrue included in the readme as it had a few mistakes. 
-- Similarly, the demo website had a few issues with UI that I had to fix so that it would be a more efficient and useful tool to use in a daily manner. 
+- The interface had usability problems that I found by using it (step 6). I decided what to change and tested each
+  change; Claude wrote the code.
+- I rejected some AI suggestions: an explanation line and "AI draft · editable" tags on the clarifying questions
+  (unnecessary; I kept only the pencil icon). I also asked for the bell's count to be a standard red badge.
+- I asked for the overdue alerts to be removed entirely. Claude pointed out that FR-11 requires alerting the
+  manager, so we kept the alerts and moved them into the bell instead.
 
 ## Limitations of the AI-assisted parts
 
@@ -86,4 +133,4 @@ committed to the repository. The API key is read from an environment variable.
 
 ## Reflection
 
-AI was able to help me out a lot in this project. Although I had a clear design in mind for this final project I was not ready for how difficult the logic and implementation of this project was going to be, so it really was a great tool for me. 
+AI was able to help me out a lot in this project. Although I had a clear design in mind for this final project I was not ready for how difficult the logic and implementation of this project was going to be, so it really was a great tool for me.

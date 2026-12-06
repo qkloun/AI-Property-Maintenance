@@ -23,7 +23,7 @@ pip install -r requirements.txt
 
 ### 2. Check that it works
 ```bash
-python3 -m pytest -q                 # expected: 58 passed
+python3 -m pytest -q                 # expected: 61 passed
 ```
 
 ### 3. Start the app
@@ -33,7 +33,11 @@ uvicorn app.main:app
 To use the real model, set the key first (it is never stored in the repo):
 
 ```bash
-read -s ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY     # paste the key, then Enter. // Windows:  $env:ANTHROPIC_API_KEY = "<your key>" 
+read -s ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY     # macOS/Linux: paste the key, then Enter
+uvicorn app.main:app
+```
+```powershell
+$env:ANTHROPIC_API_KEY = "<your key>"                     # Windows PowerShell
 uvicorn app.main:app
 ```
 The header of the staff page shows which model is active (`mock-rules-v1.0` or `claude-haiku-5-5`).
@@ -47,25 +51,30 @@ The header of the staff page shows which model is active (`mock-rules-v1.0` or `
  
 #### Normal path
  
-1. On the tenant form, submit: *"No heat in the apartment since last night."* Note the request number.
-2. Sign in to `/staff` as coordinator. The request is in the queue, marked **"AI suggestion – not reviewed,"**
-   with its category, urgency, reason and highlighted quotes from the message.
+1. On the tenant form, submit: *"No heat in the apartment since last night."* Optionally attach a photo
+   (a preview appears before sending). Note the request number.
+2. Sign in to `/staff` as coordinator. Open the request: the tenant message comes first, then a box marked
+   **"AI suggestion – not reviewed."** Click **Show details** to see its category, urgency, reason and the quotes
+   it relied on. An attached photo shows as a thumbnail; click it to view full size.
 3. Enter an estimated cost under $500, then click **Approve & dispatch**. The **Outbox** tab shows the work order and
    who approved it. Back on the tenant form, **Check status** shows *Dispatched*.
  
 #### Emergency and control paths
  
 4. Submit: *"There's a slight drip near the breaker box in the hallway closet."* It goes straight to the top of
-   the queue as **Escalated**, and an alert appears for both coordinator and manager.
-5. Approve any request with a cost of **$750**. It goes to the manager instead of being dispatched. Sign in as
-   manager to approve it.
+   the queue as **Escalated**, a red **"emergencies need attention"** line appears above the queue, and the
+   notification bell's count goes up for both coordinator and manager.
+5. Approve any request with a cost of **$750**. The coordinator sees *"Waiting for the property manager to
+   approve."* Sign out, sign in as manager, and approve it with **Approve as manager & dispatch**.
  
 #### Failure paths
  
 6. Tick **AI outage** (demo controls), then submit a request. It still enters the queue, labeled
    **"Unclassified – manual triage required."**
-7. Tick **Notification failure**, then approve a request. It stays **Approved** with an alert and a **Retry** button.
-8. Click **Clock +16 min**. Unreviewed emergencies show **OVERDUE** and trigger alerts.
+7. Tick **Notification failure**, then approve a request. It stays **Approved**, a notification appears in the
+   bell, and the case shows a **Retry** button.
+8. Click **Clock +16 min**. Unreviewed emergencies show **OVERDUE** in the queue, and the bell shows one merged
+   "overdue" line linking to each case.
  
 #### Privacy check
  
@@ -106,6 +115,7 @@ new baseline that future runs must match.
 | Outcome + audit record | `app/audit.py` | FR-08, NFR-09 |
 | Notification service (simulated) | `app/notifications.py` | FR-07, NFR-09 |
 | Deadline + SLA monitor | `app/sla.py` | FR-11 |
+| Staff alerts (bell, emergency line) | `app/alerts.py`, `static/staff.html` | FR-04, FR-11, NFR-06 |
 
 The approval gate is enforced **inside** `notifications.send()`: it refuses any message without an audit entry
 that is an approval, for the same case, by a real coordinator/manager account.
@@ -120,6 +130,9 @@ The report left a few things open; these are the choices made (change them in `a
 * **"Unsure" (FR-04)** = confidence < 0.6, AI unavailable, or AI and keyword rule disagree → *priority review* flag.
 * **After hours** = before 08:00, after 18:00, or weekends
 * **Prompt v1.1** uses flat work-order fields, because the real model sometimes returned the nested version as broken text.
+* **Alerts** appear in a notification bell with an unread count. Overdue alerts are merged into one line, and
+  emergencies also show as a red line above the queue (FR-04: alert immediately). An alert stops showing once its
+  case is Approved, Dispatched or Closed; it stays in the database for the record.
 * Work orders over 120 words or with an excerpt not found in the message are treated as invalid AI output
   (retry once, then Unclassified), per the Error Handling table.
 
@@ -128,4 +141,5 @@ The report left a few things open; these are the choices made (change them in `a
 - The prompt was tuned on the same 40 messages it is scored on, so 97.5% is likely optimistic. 
 - The test labels were written by AI, not by a property manager.
 - Login and the tenant status lookup are demo-grade; notifications are simulated.
-- Duplicate or repeated reports of the same issue (e.g., a tenant submitting several times). Each submission becomes a separate case; a coordinator would merge them by hand.
+- Duplicate or repeated reports of the same issue (e.g., a tenant submitting several times) are not merged.
+  Each submission becomes a separate case; a coordinator would merge them by hand.

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Maintenance Intake — Workbench</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/style.css?v=12">
 </head>
 <body>
 
@@ -19,15 +19,27 @@
 
 <div id="appView" class="hidden">
   <div class="topbar">
-    <h1 style="margin:0">Maintenance Intake</h1>
+    <h1 class="brand"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>Maintenance Intake</h1>
     <span class="badge" id="modelBadge"></span>
     <span class="spacer"></span>
-    <span id="who"></span>
-    <button id="logoutBtn">Sign out</button>
+    <div class="bell-wrap">
+      <button id="bell" class="bell" aria-label="Notifications" aria-haspopup="true" aria-expanded="false">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+        <span id="bellCount" class="bell-count hidden"></span>
+      </button>
+      <div id="alertPanel" class="alert-panel hidden" role="dialog" aria-label="Notifications">
+        <div class="alert-panel-head"><b>Notifications</b><button class="x" id="closeAlerts">close</button></div>
+        <div id="alerts" class="alerts"></div>
+      </div>
+    </div>
+    <div class="user-box">
+      <span id="who"></span>
+      <button id="logoutBtn">Sign out</button>
+    </div>
   </div>
   <div class="layout">
     <div class="col">
-      <div id="alerts" class="alerts"></div>
+      <div id="emergStrip"></div>
       <div class="tabs" id="tabs">
         <button data-view="coordinator" class="active">Review queue</button>
         <button data-view="manager">Manager</button>
@@ -79,6 +91,8 @@ async function start() {
   $("loginView").classList.add("hidden"); $("appView").classList.remove("hidden");
   $("who").textContent = `${me.display_name} (${me.role})`;
   await loadCfg(); refresh();
+  // Redraw the open case for the signed-in role (buttons differ for coordinator and manager).
+  if (selected) showCase(selected);
 }
 $("loginBtn").onclick = async () => {
   try {
@@ -88,7 +102,13 @@ $("loginBtn").onclick = async () => {
     token = d.token; sessionStorage.setItem("mi_token", token); start();
   } catch (e) { $("loginErr").textContent = e.message; }
 };
-$("logoutBtn").onclick = async () => { await post("/api/logout"); token = null; sessionStorage.removeItem("mi_token"); showLogin(); };
+$("logoutBtn").onclick = async () => {
+  await post("/api/logout"); token = null; sessionStorage.removeItem("mi_token");
+  // Clear the previous user's view so nothing from their session is left on screen.
+  selected = null; me = null;
+  $("detail").innerHTML = '<div class="panel muted">Select a case from the queue.</div>';
+  closePanel(); showLogin();
+};
 
 async function loadCfg() {
   cfg = await api("/api/config");
@@ -128,15 +148,58 @@ async function refresh() {
 }
 
 async function loadAlerts() {
-  const al = await api("/api/alerts");
-  $("alerts").innerHTML = al.slice(0, 6).map(a => `
+  const all = await api("/api/alerts");
+  // Overdue alerts are merged into one line: the queue already marks each case OVERDUE.
+  const overdue = all.filter(a => a.kind === "overdue"), rest = all.filter(a => a.kind !== "overdue");
+  const ids = [...new Set(overdue.map(a => a.case_id))];
+  const emerg = rest.filter(a => a.kind === "emergency");
+  const caseLinks = list => list.map(id => `<a href="#" data-open="${id}">#${id}</a>`).join(", ");
+
+  // Bell: unread count, red when an emergency or overdue case is waiting (FR-11).
+  const count = ids.length + rest.length;
+  $("bellCount").textContent = count > 99 ? "99+" : count;
+  $("bellCount").classList.toggle("hidden", count === 0);
+  $("bell").classList.toggle("hot", emerg.length > 0 || ids.length > 0);
+
+  const summary = overdue.length ? `
+    <div class="alert overdue"><div><b>${ids.length} overdue</b> — past their review deadline: ${caseLinks(ids)}</div>
+      <button class="x" id="ackOverdue">dismiss all</button></div>` : "";
+  $("alerts").innerHTML = (summary + rest.map(a => `
     <div class="alert ${esc(a.kind)}"><div><b>${esc(a.kind.replace("_"," "))}</b> — ${esc(a.message)}
       <div class="small muted">${esc(a.at.replace("T"," "))}</div></div>
       <button class="x" data-ack="${a.id}">dismiss</button>
-      ${a.case_id ? `<button class="x" data-open="${a.case_id}" style="margin-left:0">open</button>` : ""}</div>`).join("");
-  $("alerts").querySelectorAll("[data-ack]").forEach(b => b.onclick = async () => { await post(`/api/alerts/${b.dataset.ack}/ack`); loadAlerts(); });
-  $("alerts").querySelectorAll("[data-open]").forEach(b => b.onclick = () => { selected = +b.dataset.open; showCase(selected); });
+      ${a.case_id ? `<button class="x" data-open="${a.case_id}" style="margin-left:0">open</button>` : ""}</div>`).join(""))
+    || '<p class="small muted" style="margin:.25rem 0">No new notifications.</p>';
+
+  // Emergencies stay visible without opening the bell (FR-04: alert immediately).
+  const eids = [...new Set(emerg.map(a => a.case_id))];
+  $("emergStrip").innerHTML = eids.length ? `
+    <div class="emerg-strip"><b>${eids.length} ${eids.length === 1 ? "emergency needs" : "emergencies need"} attention:</b> ${caseLinks(eids)}</div>` : "";
+
+  document.querySelectorAll("#alerts [data-ack]").forEach(b => b.onclick = async () => { await post(`/api/alerts/${b.dataset.ack}/ack`); loadAlerts(); });
+  document.querySelectorAll("#alerts [data-open], #emergStrip [data-open]").forEach(b => b.onclick = (e) => {
+    e.preventDefault(); selected = +b.dataset.open; closePanel(); showCase(selected); });
+  if ($("ackOverdue")) $("ackOverdue").onclick = async () => {
+    await Promise.all(overdue.map(a => post(`/api/alerts/${a.id}/ack`))); loadAlerts();
+  };
 }
+
+function closePanel() { $("alertPanel").classList.add("hidden"); $("bell").setAttribute("aria-expanded", "false"); }
+$("bell").onclick = (e) => {
+  e.stopPropagation();
+  const open = $("alertPanel").classList.toggle("hidden") === false;
+  $("bell").setAttribute("aria-expanded", String(open));
+};
+$("closeAlerts").onclick = closePanel;
+$("alertPanel").onclick = (e) => e.stopPropagation();
+document.addEventListener("click", closePanel);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePanel(); });
+
+let photoUrl = null;
+function openLightbox(url) {
+  $("lightboxImg").src = url; $("lightbox").classList.remove("hidden"); $("lightboxClose").focus();
+}
+function closeLightbox() { $("lightbox").classList.add("hidden"); }
 
 function highlight(text, excerpts) {
   let html = esc(text);
@@ -162,28 +225,35 @@ async function showCase(id) {
   <div class="panel">
     <div class="row"><h2 style="margin:0">Case #${c.id} · Unit ${esc(c.unit_id)}</h2>${ubadge(c.effective_urgency)}
       <span class="badge b-grey">${esc(c.status)}</span>${c.overdue ? '<span class="badge b-overdue">OVERDUE</span>' : ""}</div>
-    <p class="small muted">Submitted ${esc(c.submitted_at.replace("T"," "))} via ${esc(c.channel)} · review deadline ${esc(c.review_deadline.replace("T"," "))}
-      ${d.contact ? ` · Tenant: ${esc(d.contact.name || "—")} ${esc(d.contact.phone || "")} ${esc(d.contact.email || "")}` : ""}</p>
+    <p class="small muted" style="margin-bottom:.2rem">Submitted ${esc(c.submitted_at.replace("T"," "))} via ${esc(c.channel)} · review deadline ${esc(c.review_deadline.replace("T"," "))}</p>
+    ${d.contact && (d.contact.name || d.contact.phone || d.contact.email) ? `<p class="small" style="margin-top:0">
+      <b>Tenant:</b> ${esc(d.contact.name || "—")} ${esc(d.contact.phone || "")} ${esc(d.contact.email || "")}</p>` : ""}
+
+    <h3>Tenant message</h3>
+    <div class="message">${highlight(c.message, s && s.supporting_excerpts)}</div>
+    ${d.replies.map(r => `<div class="message small" style="margin-top:.4rem"><b>Tenant follow-up</b> (${esc(r.at.replace("T"," "))}): ${esc(r.message)}</div>`).join("")}
+    ${c.has_photo ? `<div class="photo-row">
+      <button type="button" class="photo-thumb" id="photoThumb" aria-label="Open attached photo"><span class="small muted">Loading photo…</span></button>
+      <div class="small muted">Photo from tenant<br>stored, not analyzed by AI<br><a href="#" id="photoOpen">View full size</a></div>
+    </div>` : ""}
 
     ${c.escalated ? `<div class="controlpt"><b>Escalated (Policy check):</b> ${esc(c.escalation_reason)}</div>` : ""}
     ${c.needs_manager ? `<div class="controlpt"><b>Waiting for property manager:</b> ${esc(c.manager_reason)}</div>` : ""}
     ${c.priority_review && !c.escalated ? `<div class="controlpt"><b>Priority human review:</b> the AI was unsure about this request.</div>` : ""}
 
-    <h3>Tenant message</h3>
-    <div class="message">${highlight(c.message, s && s.supporting_excerpts)}</div>
-    ${d.replies.map(r => `<div class="message small" style="margin-top:.4rem"><b>Tenant follow-up</b> (${esc(r.at.replace("T"," "))}): ${esc(r.message)}</div>`).join("")}
-    ${c.has_photo ? `<p><a href="#" id="photoLink">View attached photo</a> <span class="small muted">(stored, not analyzed)</span></p><img id="photoImg" style="max-width:100%;display:none">` : ""}
-
+    ${s ? `
+    <details class="ai-box ${reviewed ? "reviewed" : ""}">
+      <summary><span class="ai-label">${esc(c.review_label)}</span>
+        <span class="small muted">${esc(s.model_version)} · ${esc(s.prompt_version)} · confidence ${Math.round(s.confidence*100)}%</span></summary>
+      <p style="margin:.5rem 0"><b>Category:</b> ${esc(s.category)} &nbsp; <b>Urgency:</b> ${esc(s.urgency)}</p>
+      <p style="margin:.25rem 0"><b>Why:</b> ${esc(s.urgency_rationale)}</p>
+      <p style="margin:.25rem 0" class="small"><b>Supporting excerpts:</b> ${s.supporting_excerpts.map(e => `<mark>“${esc(e)}”</mark>`).join(" ")}</p>
+      <p style="margin:.25rem 0" class="small"><b>Missing info:</b> ${s.missing_info.length ? esc(s.missing_info.join(", ").replaceAll("_"," ")) : "none"}</p>
+    </details>` : `
     <div class="ai-box ${reviewed ? "reviewed" : ""}">
-      <div class="row"><span class="ai-label">${esc(c.review_label)}</span>
-        ${s ? `<span class="small muted">${esc(s.model_version)} · ${esc(s.prompt_version)} · confidence ${Math.round(s.confidence*100)}%</span>` : ""}</div>
-      ${s ? `
-        <p style="margin:.5rem 0"><b>Category:</b> ${esc(s.category)} &nbsp; <b>Urgency:</b> ${esc(s.urgency)}</p>
-        <p style="margin:.25rem 0"><b>Why:</b> ${esc(s.urgency_rationale)}</p>
-        <p style="margin:.25rem 0" class="small"><b>Supporting excerpts:</b> ${s.supporting_excerpts.map(e => `<mark>“${esc(e)}”</mark>`).join(" ")}</p>
-        <p style="margin:.25rem 0" class="small"><b>Missing info:</b> ${s.missing_info.length ? esc(s.missing_info.join(", ").replaceAll("_"," ")) : "none"}</p>`
-      : `<p>No AI suggestion. Triage this request by hand using the fields below.</p>`}
-    </div>
+      <span class="ai-label">${esc(c.review_label)}</span>
+      <p style="margin:.4rem 0 0">No AI suggestion. Triage this request by hand using the fields below.</p>
+    </div>`}
 
     ${open ? `
     <h3>Work order (edit before approving)</h3>
@@ -199,8 +269,10 @@ async function showCase(id) {
       <div><label>Reason for change (optional)</label><input id="fReason"></div>
     </div>
     <h3 style="margin-top:1rem">Clarifying questions for tenant</h3>
-    <input id="q1" value="${esc((s && s.clarifying_questions[0]) || "")}" placeholder="Question 1">
-    <input id="q2" style="margin-top:.4rem" value="${esc((s && s.clarifying_questions[1]) || "")}" placeholder="Question 2 (optional)">
+    <label for="q1" class="q-label">Question 1</label>
+    <input id="q1" class="q-input" value="${esc((s && s.clarifying_questions[0]) || "")}" placeholder="Type a question for the tenant…">
+    <label for="q2" class="q-label">Question 2 <span class="muted">(optional)</span></label>
+    <input id="q2" class="q-input" value="${esc((s && s.clarifying_questions[1]) || "")}" placeholder="Optional second question…">
     <div class="actions">
       ${needsMgr && isMgr ? `<button class="primary" id="aApprove">Approve as manager &amp; dispatch</button><button id="aReturn">Return to coordinator</button>` :
         needsMgr ? `<span class="muted">Waiting for the property manager to approve.</span>` :
@@ -221,11 +293,13 @@ async function showCase(id) {
     ${d.outbox.length ? `<h3 style="margin-top:1.2rem">Sent messages</h3><table><tr><th>To</th><th>Kind</th><th>Approved by</th><th>Delivered</th></tr>
       ${d.outbox.map(o => `<tr><td>${esc(o.recipient_type)}: ${esc(o.recipient)}</td><td>${esc(o.kind)}</td><td>${esc(o.approved_by)}</td><td>${o.delivered ? "yes" : "FAILED"}</td></tr>`).join("")}</table>` : ""}
 
-    <h3 style="margin-top:1.2rem">History</h3>
-    <table><tr><th>Time</th><th>User</th><th>Action</th><th>Detail</th></tr>
-      ${d.audit.map(a => `<tr><td class="small">${esc(a.at.replace("T"," "))}</td><td>${esc(a.user_id)}</td><td>${esc(a.action)}</td>
-        <td>${a.action === "status_change" ? `${esc(a.before_value)} → ${esc(a.after_value)}` : ""}${a.reason ? `<div class="muted">${esc(a.reason)}</div>` : ""}</td></tr>`).join("")}
-    </table>
+    <details class="history">
+      <summary>History (${d.audit.length} entries)</summary>
+      <table><tr><th>Time</th><th>User</th><th>Action</th><th>Detail</th></tr>
+        ${d.audit.map(a => `<tr><td class="small">${esc(a.at.replace("T"," "))}</td><td>${esc(a.user_id)}</td><td>${esc(a.action)}</td>
+          <td>${a.action === "status_change" ? `${esc(a.before_value)} → ${esc(a.after_value)}` : ""}${a.reason ? `<div class="muted">${esc(a.reason)}</div>` : ""}</td></tr>`).join("")}
+      </table>
+    </details>
   </div>`;
 
   const msg = (t, ok) => { const el = $("actMsg"); if (el) el.innerHTML = `<span class="${ok ? "ok" : "error"}">${esc(t)}</span>`; };
@@ -234,9 +308,19 @@ async function showCase(id) {
                          access_notes: $("fAcc").value, ...($("fVen").value ? { vendor_type: $("fVen").value } : {}) });
   const cost = () => $("fCost").value === "" ? null : Number($("fCost").value);
 
-  if ($("photoLink")) $("photoLink").onclick = async (e) => { e.preventDefault();
-    const r = await fetch(`/api/cases/${id}/photo`, { headers: { Authorization: "Bearer " + token } });
-    $("photoImg").src = URL.createObjectURL(await r.blob()); $("photoImg").style.display = "block"; };
+  if ($("photoThumb")) {
+    // The photo endpoint needs the login token, so load it with fetch and show it from a blob URL.
+    fetch(`/api/cases/${id}/photo`, { headers: { Authorization: "Bearer " + token } })
+      .then(r => { if (!r.ok) throw new Error(); return r.blob(); })
+      .then(blob => {
+        if (photoUrl) URL.revokeObjectURL(photoUrl);
+        photoUrl = URL.createObjectURL(blob);
+        $("photoThumb").innerHTML = `<img src="${photoUrl}" alt="Photo attached by the tenant">`;
+      })
+      .catch(() => { $("photoThumb").innerHTML = '<span class="small error">Photo could not be loaded</span>'; });
+    const open = (e) => { e.preventDefault(); if (photoUrl) openLightbox(photoUrl); };
+    $("photoThumb").onclick = open; $("photoOpen").onclick = open;
+  }
   if ($("aApprove")) $("aApprove").onclick = () => act(async () => {
     const r = await post(`/api/cases/${id}/approve`, { edits: edits(), estimated_cost: cost(), reason: $("fReason").value || null });
     return r.routed_to_manager ? "Sent to the property manager: " + r.reasons.join("; ") : r.dispatched ? "Approved and dispatched." : "Approved, but notification failed.";
@@ -279,6 +363,14 @@ $("dNotify").onchange = async (e) => { await post("/api/demo/notify-failure", { 
 
 setInterval(() => { if (me && !document.hidden && ["coordinator","manager","closed"].includes(view)) refresh(); }, 5000);
 start();
+</script>
+<div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Photo">
+  <img id="lightboxImg" alt="Photo attached by the tenant">
+  <button id="lightboxClose" class="lightbox-close">Close ✕</button>
+</div>
+<script>
+  document.getElementById("lightbox").onclick = closeLightbox;
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeLightbox(); });
 </script>
 </body>
 </html>
