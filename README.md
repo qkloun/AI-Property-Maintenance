@@ -4,30 +4,84 @@ Implements the design in *CEN 4010 Assignment 3* (Case and Workflow Intelligence
 Tenants submit requests, the AI proposes a category, urgency, missing info, clarifying questions and a
 draft work order, and **a human approves every outbound action**.
 
-## Quick start
+## Running the prototype
 
+The prototype runs locally. These steps are the demonstration path, in place of a hosted deployment.
+Allow about 5 minutes from cloning to a working demo.
+
+### Prerequisites
+- Python 3.10 or newer (`python3 --version`)
+- Git
+- Optional: an Anthropic API key, to use the real AI model. Without one, the app uses a built-in offline stand-in.
+
+### 1. Set up
 ```bash
-python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
+git clone https://github.com/<your-username>/AI-Property-Maintenance.git
+cd AI-Property-Maintenance
+python3 -m venv .venv
+source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-uvicorn app.main:app --reload
 ```
 
-* Tenant form: http://localhost:8000/
-* Staff workbench: http://localhost:8000/staff — `coordinator / coord123` or `manager / manager123`
-* API docs (auto-generated): http://localhost:8000/docs
-
-### Using Claude instead of the offline model
-
-By default the app runs with **`mock-rules-v1.0`**, a deterministic rule-based stand-in, so everything works
-with no API key. To use Claude:
-
+### 2. Check that it works
 ```bash
-export ANTHROPIC_API_KEY=sk-ant-...           # Windows PowerShell: $env:ANTHROPIC_API_KEY="..."
-export MI_CLAUDE_MODEL=claude-haiku-5-5       # optional, this is the default
-uvicorn app.main:app --reload
+python3 -m pytest -q                 # expected: 58 passed
 ```
 
-The header badge shows which model and prompt version are active.
+### 3. Start the app
+```bash
+uvicorn app.main:app
+```
+To use the real model, set the key first (it is never stored in the repo):
+```bash
+read -s ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY     # paste the key, then Enter
+uvicorn app.main:app
+```
+The header of the staff page shows which model is active (`mock-rules-v1.0` or `claude-haiku-5-5`).
+
+| Page | URL | Login |
+|---|---|---|
+| Tenant request form | http://localhost:8000/ | none |
+| Staff workbench | http://localhost:8000/staff | `coordinator` / `coord123` or `manager` / `manager123` |
+
+### 4. Demo walkthrough
+
+**Normal path**
+1. On the tenant form, submit: *"No heat in the apartment since last night."* Note the request number.
+2. Sign in to `/staff` as coordinator. The request is in the queue, marked **"AI suggestion – not reviewed,"**
+   with its category, urgency, reason and highlighted quotes from the message.
+3. Enter an estimated cost under $500, then click **Approve & dispatch**. The **Outbox** tab shows the work order and
+   who approved it. Back on the tenant form, **Check status** shows *Dispatched*.
+
+**Emergency and control paths**
+4. Submit: *"There's a slight drip near the breaker box in the hallway closet."* It goes straight to the top of
+   the queue as **Escalated**, and an alert appears for both coordinator and manager.
+5. Approve any request with a cost of **$750**. It goes to the manager instead of being dispatched. Sign in as
+   manager to approve it.
+
+**Failure paths**
+6. Tick **AI outage** (demo controls), then submit a request. It still enters the queue, labeled
+   **"Unclassified – manual triage required."**
+7. Tick **Notification failure**, then approve a request. It stays **Approved** with an alert and a **Retry** button.
+8. Click **Clock +16 min**. Unreviewed emergencies show **OVERDUE** and trigger alerts.
+
+**Privacy check**
+9. Open the **Prompt log** tab. The text sent to the AI contains no tenant names, phone numbers or emails.
+
+### 5. Evaluate
+```bash
+python3 -m scripts.run_eval                       # offline stand-in
+python3 -m scripts.run_eval --provider claude     # real model (needs the API key)
+```
+Saved results from the real model are in `docs/eval/`.
+
+### Troubleshooting
+| Problem | Fix |
+|---|---|
+| `command not found: uvicorn` | Activate the virtual environment: `source .venv/bin/activate` |
+| `Address already in use` | Another copy is running. Stop it with Ctrl+C, or use `uvicorn app.main:app --port 8001` |
+| Model-not-found error | `export MI_CLAUDE_MODEL=claude-sonnet-5-5`, then restart |
+| To start over with an empty database | Stop the app and delete `maintenance.db` |
 
 ## Run the tests and the release gate
 
@@ -44,17 +98,6 @@ or results fall below the saved baseline for that provider (NFR-07).
 
 > **Important for your report:** the mock's 95 % category score is not meaningful evidence — the same
 > person wrote the mock's rules and the test labels. Run the eval with `--provider claude` for real numbers.
-
-## Demo script (≈5 minutes)
-
-1. On `/staff`, sign in as coordinator. Click **+ 8 sample requests**.
-2. Open an escalated case: note the orange **Policy check** box (e.g. "water near electrical — AI and keyword
-   rule disagree"), the purple dashed **"AI suggestion – not reviewed"** box, and the highlighted excerpts.
-3. Edit a field and enter a cost of 750 → **Approve** → it goes to the manager instead of dispatch.
-4. Sign out, sign in as manager → **Manager** tab → approve → see the work order in **Outbox** with the approver.
-5. Tick **AI outage**, submit a request from the tenant form → it appears as *Unclassified – manual triage required*.
-6. Click **Clock +16 min** → overdue alerts fire for unreviewed emergencies.
-7. **Prompt log** tab: show no names/phones/emails were sent to the model.
 
 ## Architecture → code map
 
