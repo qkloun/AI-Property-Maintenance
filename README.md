@@ -17,27 +17,31 @@ Allow about 5 minutes from cloning to a working demo.
 git clone https://github.com/qkloun/AI-Property-Maintenance.git
 cd AI-Property-Maintenance
 python3 -m venv .venv
-source .venv/bin/activate            # Windows: .venv\Scripts\activate
+source .venv/bin/activate
 pip install -r requirements.txt
 ```
+On Windows, activate the environment with `.venv\Scripts\activate` instead.
 
 ### 2. Check that it works
 ```bash
-python3 -m pytest -q                 # expected: 61 passed
+python3 -m pytest -q
 ```
+Expected result: **61 passed**.
 
 ### 3. Start the app
 ```bash
 uvicorn app.main:app
 ```
-To use the real model, set the key first (it is never stored in the repo):
+To use the real model, set the key first (it is never stored in the repo).
+On macOS or Linux, run the first line, paste the key and press Enter (nothing shows while you paste):
 
 ```bash
-read -s ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY     # macOS/Linux: paste the key, then Enter
+read -s ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
 uvicorn app.main:app
 ```
+On Windows PowerShell:
 ```powershell
-$env:ANTHROPIC_API_KEY = "<your key>"                     # Windows PowerShell
+$env:ANTHROPIC_API_KEY = "<your key>"
 uvicorn app.main:app
 ```
 The header of the staff page shows which model is active (`mock-rules-v1.0` or `claude-haiku-5-5`).
@@ -81,9 +85,13 @@ The header of the staff page shows which model is active (`mock-rules-v1.0` or `
 9. Open the **Prompt log** tab. The text sent to the AI contains no tenant names, phone numbers or emails.
 
 ### 5. Evaluate
+Run the 40-request synthetic test set with the offline stand-in:
 ```bash
-python3 -m scripts.run_eval                       # offline stand-in, 40-request synthetic test set
-python3 -m scripts.run_eval --provider claude     # real model (needs the API key)
+python3 -m scripts.run_eval
+```
+Or with the real model (needs the API key):
+```bash
+python3 -m scripts.run_eval --provider claude
 ```
 `run_eval` prints category match, emergencies caught (and how many the AI caught **alone** vs. with the
 keyword rule), false escalations, the prompt-privacy check, and every mismatch. It exits non-zero
@@ -128,7 +136,7 @@ The report left a few things open; these are the choices made (change them in `a
 * **Estimated cost** is entered by the coordinator when approving (the AI never estimates or approves costs).
 * **Unclassified** cases get the 4-hour (urgent) review deadline. The SLA clock restarts when a tenant answers questions.
 * **"Unsure" (FR-04)** = confidence < 0.6, AI unavailable, or AI and keyword rule disagree → *priority review* flag.
-* **After hours** = before 08:00, after 18:00, or weekends
+* **After hours** = before 08:00, after 18:00, or weekends.
 * **Prompt v1.1** uses flat work-order fields, because the real model sometimes returned the nested version as broken text.
 * **Alerts** appear in a notification bell with an unread count. Overdue alerts are merged into one line, and
   emergencies also show as a red line above the queue (FR-04: alert immediately). An alert stops showing once its
