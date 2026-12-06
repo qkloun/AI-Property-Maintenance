@@ -1,6 +1,5 @@
 # AI-Supported Maintenance Request Intake — Working Prototype
 
-Implements the design in *CEN 4010 Assignment 3* (Case and Workflow Intelligence pattern).
 Tenants submit requests, the AI proposes a category, urgency, missing info, clarifying questions and a
 draft work order, and **a human approves every outbound action**.
 
@@ -45,29 +44,32 @@ The header of the staff page shows which model is active (`mock-rules-v1.0` or `
 | Staff workbench | http://localhost:8000/staff | `coordinator` / `coord123` or `manager` / `manager123` |
 
 ### 4. Demo walkthrough
-
-**Normal path**
+ 
+#### Normal path
+ 
 1. On the tenant form, submit: *"No heat in the apartment since last night."* Note the request number.
 2. Sign in to `/staff` as coordinator. The request is in the queue, marked **"AI suggestion – not reviewed,"**
    with its category, urgency, reason and highlighted quotes from the message.
 3. Enter an estimated cost under $500, then click **Approve & dispatch**. The **Outbox** tab shows the work order and
    who approved it. Back on the tenant form, **Check status** shows *Dispatched*.
-
-**Emergency and control paths**
+ 
+#### Emergency and control paths
+ 
 4. Submit: *"There's a slight drip near the breaker box in the hallway closet."* It goes straight to the top of
    the queue as **Escalated**, and an alert appears for both coordinator and manager.
 5. Approve any request with a cost of **$750**. It goes to the manager instead of being dispatched. Sign in as
    manager to approve it.
-
-**Failure paths**
+ 
+#### Failure paths
+ 
 6. Tick **AI outage** (demo controls), then submit a request. It still enters the queue, labeled
    **"Unclassified – manual triage required."**
 7. Tick **Notification failure**, then approve a request. It stays **Approved** with an alert and a **Retry** button.
 8. Click **Clock +16 min**. Unreviewed emergencies show **OVERDUE** and trigger alerts.
-
-**Privacy check**
+ 
+#### Privacy check
+ 
 9. Open the **Prompt log** tab. The text sent to the AI contains no tenant names, phone numbers or emails.
-
 ### 5. Evaluate
 ```bash
 python3 -m scripts.run_eval                       # offline stand-in
@@ -120,11 +122,8 @@ that is an approval, for the same case, by a real coordinator/manager account.
 
 The report left a few things open; these are the choices made (change them in `app/config.py` / `app/status.py`):
 
-* **Status transitions.** Added `Received → Escalated/Approved` (AI down: keyword emergencies still escalate,
-  coordinator can triage by hand), `Awaiting Tenant Info → AI Suggested` (tenant answer is re-run through the AI),
-  and *open status → Closed* for rejections. Manager approval is a flag/queue, not a separate status.
+* **Status transitions.** Added `Received → Escalated/Approved`, `Awaiting Tenant Info → AI Suggested` and *open status → Closed* for rejections. Manager approval is a flag/queue, not a separate status. 
 * **Estimated cost** is entered by the coordinator when approving (the AI never estimates or approves costs).
-* **After hours** = before 08:00, after 18:00, or weekends.
 * **Unclassified** cases get the 4-hour (urgent) review deadline. The SLA clock restarts when a tenant answers questions.
 * **"Unsure" (FR-04)** = confidence < 0.6, AI unavailable, or AI and keyword rule disagree → *priority review* flag.
 * Work orders over 120 words or with an excerpt not found in the message are treated as invalid AI output
